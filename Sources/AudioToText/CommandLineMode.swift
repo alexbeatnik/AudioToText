@@ -19,6 +19,7 @@ enum CommandLineMode {
           --format <fmt>        txt, srt or vtt (default: txt)
           --timestamps          Prefix each txt line with when it was said, e.g. [01:23]
           --cpu                 Don't use the GPU (slower; for machines without Metal)
+          --version             Show the app and whisper.cpp versions
           --help                Show this help
 
         Extra models can be added to: \(ModelLibrary.userDirectory.path)
@@ -28,6 +29,10 @@ enum CommandLineMode {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments.contains("--help") {
             print(usage)
+            exit(0)
+        }
+        if arguments.contains("--version") {
+            print("AudioToText \(AppInfo.version) (whisper.cpp \(WhisperEngine.version))")
             exit(0)
         }
 
@@ -49,6 +54,9 @@ enum CommandLineMode {
             trackIndex = number - 1
         }
         let languageArgument = value("--language")
+        if let languageArgument, !WhisperLanguages.isSupported(languageArgument) {
+            fail("Unknown language \"\(languageArgument)\". Use a code such as uk, en or de, or auto.")
+        }
         let listTracks = arguments.contains("--list-tracks")
         let timestamps = arguments.contains("--timestamps")
         let useGPU = !arguments.contains("--cpu")

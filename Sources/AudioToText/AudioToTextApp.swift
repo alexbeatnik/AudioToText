@@ -7,11 +7,20 @@ enum Main {
     static func main() {
         // `AudioToText --transcribe <file>` runs headless (scripting, CI smoke
         // tests); anything else starts the normal app.
-        if CommandLine.arguments.contains("--transcribe") || CommandLine.arguments.contains("--help") {
+        let headless = ["--transcribe", "--help", "--version"]
+        if CommandLine.arguments.contains(where: headless.contains) {
             CommandLineMode.run()
         } else {
             AudioToTextApp.main()
         }
+    }
+}
+
+enum AppInfo {
+    /// From Info.plist, which scripts/build-app.sh fills in from VERSION.
+    /// A plain `swift run` has no Info.plist.
+    static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
 }
 
@@ -41,6 +50,35 @@ struct AudioToTextApp: App {
                     Button("WebVTT (.vtt)…") { model.save(as: .vtt) }
                 }
                 .disabled(!model.hasSegments)
+                Divider()
+                Button("Show in Finder") { model.revealInFinder() }
+                    .disabled(model.fileURL == nil)
+            }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Menu("Find") {
+                    Button("Find…") { TranscriptFinder.perform(.showFindInterface) }
+                        .keyboardShortcut("f")
+                    Button("Find Next") { TranscriptFinder.perform(.nextMatch) }
+                        .keyboardShortcut("g")
+                    Button("Find Previous") { TranscriptFinder.perform(.previousMatch) }
+                        .keyboardShortcut("g", modifiers: [.command, .shift])
+                    Button("Use Selection for Find") { TranscriptFinder.perform(.setSearchString) }
+                        .keyboardShortcut("e")
+                }
+                .disabled(!model.hasTranscript)
+            }
+            CommandGroup(before: .toolbar) {
+                Button("Bigger Text") { model.adjustTextSize(by: 1) }
+                    .keyboardShortcut("+")
+                    .disabled(!model.canEnlargeText)
+                Button("Smaller Text") { model.adjustTextSize(by: -1) }
+                    .keyboardShortcut("-")
+                    .disabled(!model.canShrinkText)
+                Button("Actual Size") { model.resetTextSize() }
+                    .keyboardShortcut("0")
+                    .disabled(model.textSize == AppModel.defaultTextSize)
+                Divider()
             }
             CommandMenu("Transcription") {
                 Button("Transcribe") { model.transcribe() }
@@ -59,6 +97,10 @@ struct AudioToTextApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the window's content, so the window can come back after the
+    /// user closes it and then cancels the quit that follows.
+    @MainActor static var showMainWindow: (() -> Void)?
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
@@ -69,6 +111,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let model = AppModel.shared
+            guard model.confirmQuit() else {
+                // Closing the last window also quits; when the user keeps
+                // the app, bring their work back on screen.
+                if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+                    Self.showMainWindow?()
+                }
+                return .terminateCancel
+            }
             guard model.isRunning else {
                 model.releaseEngine()
                 return .terminateNow
@@ -84,9 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Files dropped on the Dock icon or opened with "Open With → AudioToText".
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first(where: MediaTypes.isSupported) else { return }
         MainActor.assumeIsolated {
-            AppModel.shared.open(url)
+            AppModel.shared.openFromFinder(urls)
         }
     }
 }

@@ -11,6 +11,13 @@ struct LanguagesTests {
         #expect(WhisperLanguages.common.map(\.code) == WhisperLanguages.commonCodes)
     }
 
+    @Test func knowsWhichCodesWhisperAccepts() {
+        #expect(WhisperLanguages.isSupported("auto"))
+        #expect(WhisperLanguages.isSupported("uk"))
+        #expect(!WhisperLanguages.isSupported("ukr"))
+        #expect(!WhisperLanguages.isSupported("english"))
+    }
+
     @Test func commonAndOthersPartitionAll() {
         #expect(WhisperLanguages.common.count + WhisperLanguages.others.count == WhisperLanguages.all.count)
     }

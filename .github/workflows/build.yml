@@ -57,6 +57,7 @@ jobs:
       # runner VMs have no usable Metal GPU.
       - name: Smoke test (transcribe with the bundled model)
         run: |
+          dist/AudioToText.app/Contents/MacOS/AudioToText --version | grep -F "AudioToText $(tr -d '[:space:]' <VERSION) "
           say -o "$RUNNER_TEMP/smoke.aiff" "The weather today is sunny and warm."
           dist/AudioToText.app/Contents/MacOS/AudioToText --transcribe "$RUNNER_TEMP/smoke.aiff" --language en --cpu | tee "$RUNNER_TEMP/smoke.txt"
           grep -qi "weather" "$RUNNER_TEMP/smoke.txt"

@@ -62,22 +62,25 @@ public enum AudioDecoder {
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async throws -> [Float] {
         let padding = Int(max(0, leadingSilence) * Double(sampleRate))
+        let report = ProgressThrottle(progress)
         let samples: [Float]
         do {
             samples = try await decodeWithAVFoundation(
-                url: url, track: track, padding: padding, progress: progress, isCancelled: isCancelled)
+                url: url, track: track, padding: padding, progress: report.callAsFunction, isCancelled: isCancelled)
         } catch let error as OpenError {
             guard let ffmpeg = findFFmpeg() else {
+                if error.foundNoAudio { throw AudioDecoderError.noAudioTrack }
                 throw AudioDecoderError.unsupportedFormat(
                     ext: url.pathExtension.lowercased(), underlying: error.message)
             }
             let info = probeWithFFmpeg(url: url, ffmpeg: ffmpeg)
+            if error.foundNoAudio && info.audioTracks.isEmpty { throw AudioDecoderError.noAudioTrack }
             samples = try decodeWithFFmpeg(
                 url: url, ffmpeg: ffmpeg, track: track ?? AudioTrack.preferred(in: info.audioTracks)?.index,
-                duration: info.duration, padding: padding, progress: progress, isCancelled: isCancelled)
+                duration: info.duration, padding: padding, progress: report.callAsFunction, isCancelled: isCancelled)
         }
         guard samples.count > padding else { throw AudioDecoderError.empty }
-        progress(1)
+        report(1)
         return samples
     }
 
@@ -92,7 +95,13 @@ public enum AudioDecoder {
     public static func probe(_ url: URL) async -> MediaInfo {
         let asset = AVURLAsset(url: url)
         if let tracks = try? await asset.loadTracks(withMediaType: .audio) {
-            let duration = try? await asset.load(.duration)
+            let duration = (try? await asset.load(.duration)).flatMap { $0.isNumeric ? $0.seconds : nil }
+            // AVFoundation sometimes opens a container yet sees none of its
+            // audio (an unusual codec in a .ts, say); ffmpeg may know better.
+            if tracks.isEmpty, let ffmpeg = findFFmpeg() {
+                let info = probeWithFFmpeg(url: url, ffmpeg: ffmpeg)
+                return info.audioTracks.isEmpty ? MediaInfo(duration: duration) : info
+            }
             var audioTracks: [AudioTrack] = []
             for (index, track) in tracks.enumerated() {
                 audioTracks.append(await describe(track, index: index))
@@ -102,8 +111,7 @@ public enum AudioDecoder {
             if let first = audioTracks.firstIndex(where: \.isDefault) {
                 for i in audioTracks.indices where i != first { audioTracks[i].isDefault = false }
             }
-            return MediaInfo(
-                duration: duration.flatMap { $0.isNumeric ? $0.seconds : nil }, audioTracks: audioTracks)
+            return MediaInfo(duration: duration, audioTracks: audioTracks)
         }
         guard let ffmpeg = findFFmpeg() else { return MediaInfo() }
         return probeWithFFmpeg(url: url, ffmpeg: ffmpeg)
@@ -136,6 +144,8 @@ public enum AudioDecoder {
         case kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2, kAudioFormatMPEG4AAC_LD:
             "aac"
         case kAudioFormatMPEGLayer3: "mp3"
+        case kAudioFormatMPEGLayer2: "mp2"
+        case kAudioFormatMPEGLayer1: "mp1"
         case kAudioFormatAC3: "ac3"
         case kAudioFormatEnhancedAC3: "eac3"
         case kAudioFormatAppleLossless: "alac"
@@ -148,10 +158,12 @@ public enum AudioDecoder {
 
     // MARK: - AVFoundation
 
-    /// Raised when AVFoundation cannot open the container at all, as opposed
-    /// to failing halfway through — only the former is worth an ffmpeg retry.
+    /// Raised when AVFoundation cannot open the container at all, or opens it
+    /// but sees no audio, as opposed to failing halfway through. Only these
+    /// are worth an ffmpeg retry.
     private struct OpenError: Error {
         let message: String
+        var foundNoAudio = false
     }
 
     private static func decodeWithAVFoundation(
@@ -172,7 +184,7 @@ public enum AudioDecoder {
         } catch {
             throw OpenError(message: error.localizedDescription)
         }
-        guard !tracks.isEmpty else { throw AudioDecoderError.noAudioTrack }
+        guard !tracks.isEmpty else { throw OpenError(message: "no audio track", foundNoAudio: true) }
         // One track only: videos often carry several (dubs, commentary) and
         // mixing them would garble the speech.
         let track: AVAssetTrack
@@ -367,6 +379,27 @@ public struct MediaInfo: Sendable {
     public init(duration: TimeInterval? = nil, audioTracks: [AudioTrack] = []) {
         self.duration = duration
         self.audioTracks = audioTracks
+    }
+}
+
+/// Progress is shown on the main actor, so passing on every decoded chunk
+/// (tens of thousands for a film) would flood it with updates nobody can see.
+/// Only steps of at least 0.5 % get through.
+final class ProgressThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = -1.0
+    private let report: @Sendable (Double) -> Void
+
+    init(_ report: @escaping @Sendable (Double) -> Void) {
+        self.report = report
+    }
+
+    @Sendable func callAsFunction(_ value: Double) {
+        lock.lock()
+        let passes = value - last >= 0.005 || (value >= 1 && last < 1)
+        if passes { last = value }
+        lock.unlock()
+        if passes { report(value) }
     }
 }
 

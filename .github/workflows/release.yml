@@ -57,6 +57,16 @@ jobs:
           path: .build/ffmpeg
           key: ffmpeg-${{ hashFiles('scripts/build-ffmpeg.sh') }}
 
+      # The VERSION file is what the app reports; a tag that disagrees with
+      # it would publish a release whose About box shows another number.
+      - name: Check version
+        run: |
+          version=$(tr -d '[:space:]' <VERSION)
+          if [[ "${TAG#v}" != "$version" ]]; then
+            echo "::error::Tag $TAG doesn't match VERSION ($version). Update VERSION or tag v$version."
+            exit 1
+          fi
+
       - name: Unit tests
         run: swift test
 
@@ -143,7 +153,11 @@ jobs:
           EOF
             )
           fi
-          notes="$install_note
+          # This version's section of CHANGELOG.md, without its heading.
+          changes=$(awk -v v="${TAG#v}" '/^## /{found = ($2 == v); next} found' CHANGELOG.md)
+          notes="$changes
+
+          $install_note
 
           Requires macOS 14 or later. Universal: Apple Silicon and Intel.
           The Large v3 Turbo speech model is built in: no downloads, works fully offline.

@@ -18,7 +18,8 @@
 	<string>AudioToText</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<!-- Version and build number are filled in by scripts/build-app.sh. -->
+	<!-- Version (from the VERSION file) and build number are filled in by
+	     scripts/build-app.sh. -->
 	<key>CFBundleShortVersionString</key>
 	<string>0.0.0</string>
 	<key>CFBundleVersion</key>

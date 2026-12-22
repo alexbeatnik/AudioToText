@@ -30,14 +30,21 @@ Everything is inside the app:
 - **Live output**: text appears while recognition runs, with a progress bar, a
   timer and an estimate of the time left. A long run can be stopped at any time
   and keeps the text recognized so far.
-- **Export** as plain text (`.txt`, including your edits) or subtitles
-  (`.srt`, `.vtt`) with timings.
+- **Edit, search and export**: the transcript is editable, ⌘F finds text in
+  it, and View → Bigger/Smaller Text (⌘+, ⌘−) sets its size. Save it as plain
+  text (`.txt`, including your edits) or export subtitles (`.srt`, `.vtt`) with
+  timings.
+- **Nothing gets lost by accident**: the app asks before quitting, opening
+  another file or transcribing again would discard a transcript you haven't
+  saved or copied, or stop a transcription that is still running.
 - **Built-in Large v3 Turbo model**: no setup and no downloads. Power users can
   add other whisper.cpp `.bin` models (**Transcription → Add Model File…**). A
   model picker appears once there is more than one. The last-used model and
   language are remembered.
-- Prevents the Mac from sleeping during a long transcription, and bounces the
-  Dock icon when it finishes in the background.
+- Prevents the Mac from sleeping during a long transcription, shows its
+  progress on the Dock icon, and bounces the icon when it finishes in the
+  background. After 10 minutes of inactivity the model is unloaded to free
+  memory.
 
 Formats macOS plays are decoded by macOS itself. For the rest (`mkv`, `avi`,
 `webm`, `wma`…) the app runs its own copy of FFmpeg, built with audio
@@ -66,7 +73,8 @@ Silicon (M-series, A-series MacBook) and Intel. Apple Silicon is much faster.
 ### Speed
 
 On an M1, a 90-second clip takes about 25 seconds, including loading the model.
-The model stays loaded between runs, so later files start right away. The first transcription after installing or updating is slower (up to a minute),
+The model stays loaded between runs (until the app has been idle for 10
+minutes), so later files start right away. The first transcription after installing or updating is slower (up to a minute),
 because macOS compiles whisper's GPU kernels once and caches them.
 
 ## Command line
@@ -79,7 +87,7 @@ The same binary can transcribe without opening a window:
 
 It uses the built-in model by default. Run with `--help` to see all options
 (`--model`, `--language`, `--track`, `--list-tracks`, `--format txt|srt|vtt`,
-`--timestamps`, `--cpu`).
+`--timestamps`, `--cpu`, `--version`).
 
 ```sh
 AudioToText --transcribe film.mkv --list-tracks       # 1* Ukrainian — …, 2  English …
@@ -112,16 +120,21 @@ development. `make app MODEL=large-v3-turbo` bundles the full-precision model
 ## Releases
 
 GitHub Actions builds every push to `main` (the DMG is attached to the workflow
-run). To publish a release, push a version tag:
+run). The app's version comes from the [`VERSION`](VERSION) file. To publish a
+release, set the new version there, describe the changes under a matching
+heading in [`CHANGELOG.md`](CHANGELOG.md), commit, and push a tag with the same
+number:
 
 ```sh
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
-The [Release workflow](.github/workflows/release.yml) runs the tests, builds the
-universal app with the model inside, transcribes a test sentence with it, then
-packages a DMG and zip and attaches them to a GitHub Release for that tag.
+The [Release workflow](.github/workflows/release.yml) checks that the tag
+matches `VERSION`, runs the tests, builds the universal app with the model
+inside, transcribes a test sentence with it, then packages a DMG and zip and
+attaches them to a GitHub Release for that tag, with that version's changelog
+as the release notes.
 
 By default the app is ad-hoc signed, so users need the one-time **Open Anyway**
 step above. To ship a signed and notarized build that opens with no warning, add

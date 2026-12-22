@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     /// Drag over the SwiftUI parts of the window vs. over the text view,
     /// which handles its own drops (see TranscriptTextView).
     @State private var isDropTargeted = false
@@ -45,6 +46,48 @@ struct ContentView: View {
         .alert(item: $model.alert) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message))
         }
+        .confirmationDialog(
+            pendingTitle,
+            isPresented: Binding(get: { model.pendingAction != nil }, set: { if !$0 { model.pendingAction = nil } })
+        ) {
+            Button(pendingConfirmLabel, role: .destructive) { model.confirmPendingAction() }
+            Button("Cancel", role: .cancel) { model.pendingAction = nil }
+        } message: {
+            Text(pendingMessage)
+        }
+        .onAppear {
+            AppDelegate.showMainWindow = { openWindow(id: "main") }
+        }
+        // Picks up models copied into the Models folder while the app was in
+        // the background.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshModels()
+        }
+    }
+
+    private var pendingTitle: String {
+        switch model.pendingAction {
+        case .open(let url): "Open “\(url.lastPathComponent)”?"
+        case .retranscribe: "Transcribe again?"
+        case nil: ""
+        }
+    }
+
+    private var pendingConfirmLabel: String {
+        switch model.pendingAction {
+        case .open: "Open and Discard Transcript"
+        default: "Transcribe and Discard Edits"
+        }
+    }
+
+    private var pendingMessage: String {
+        switch model.pendingAction {
+        case .open:
+            "The transcript of “\(model.fileURL?.lastPathComponent ?? "")” hasn't been saved or copied. "
+                + "Opening another file replaces it."
+        default:
+            "Your changes to the transcript haven't been saved. A new transcription replaces them."
+        }
     }
 }
 
@@ -63,13 +106,7 @@ private struct MainToolbar: ToolbarContent {
             .help("Open an audio or video file (⌘O)")
             .disabled(model.isRunning)
 
-            Button {
-                model.copyTranscript()
-            } label: {
-                Label("Copy", systemImage: "doc.on.doc")
-            }
-            .help("Copy the transcript")
-            .disabled(!model.hasTranscript)
+            CopyButton()
 
             Menu {
                 Button("Plain Text (.txt)…") { model.save(as: .text) }
@@ -84,6 +121,30 @@ private struct MainToolbar: ToolbarContent {
             .help("Save the transcript or export subtitles")
             .disabled(!model.hasTranscript || model.isRunning)
         }
+    }
+}
+
+/// Confirms the copy with a checkmark for a moment; otherwise nothing on
+/// screen would change.
+private struct CopyButton: View {
+    @Environment(AppModel.self) private var model
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            model.copyTranscript()
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                copied = false
+            }
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .help("Copy the transcript (⇧⌘C)")
+        .keyboardShortcut("c", modifiers: [.command, .shift])
+        .disabled(!model.hasTranscript)
     }
 }
 
@@ -230,9 +291,15 @@ private struct FileDetails: View {
                     .fixedSize()
             }
             if let url = model.fileURL {
-                Text(url.deletingLastPathComponent().path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                Button {
+                    model.revealInFinder()
+                } label: {
+                    Text(Format.folder(of: url))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+                .buttonStyle(.plain)
+                .help("Show in Finder")
             }
         }
         .font(.callout)
@@ -465,6 +532,7 @@ private struct TranscriptCard: View {
             text: $model.transcript,
             isEditable: !model.isRunning,
             followsEnd: model.isRunning,
+            fontSize: model.textSize,
             onDropTargeted: onDropTargeted,
             onDropFiles: onDropFiles
         )
@@ -575,6 +643,15 @@ enum Format {
         let m = (total % 3600) / 60
         let s = total % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+
+    /// The folder a file is in, with the home folder shortened to `~`.
+    static func folder(of url: URL) -> String {
+        let folder = url.deletingLastPathComponent().path
+        let home = NSHomeDirectory()
+        if folder == home { return "~" }
+        if folder.hasPrefix(home + "/") { return "~" + folder.dropFirst(home.count) }
+        return folder
     }
 
     static func elapsed(_ seconds: TimeInterval) -> String {

@@ -36,6 +36,11 @@ public enum WhisperLanguages {
         all.filter { !commonCodes.contains($0.code) }
     }
 
+    /// "auto" or a code the bundled whisper.cpp knows.
+    public static func isSupported(_ code: String) -> Bool {
+        code == WhisperLanguage.auto.code || all.contains { $0.code == code }
+    }
+
     public static func name(for code: String) -> String {
         code == WhisperLanguage.auto.code ? WhisperLanguage.auto.name : all.first { $0.code == code }?.name ?? code
     }

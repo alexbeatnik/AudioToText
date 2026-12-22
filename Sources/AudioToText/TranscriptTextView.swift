@@ -9,11 +9,12 @@ struct TranscriptTextView: NSViewRepresentable {
     var isEditable: Bool
     /// Scroll to the newest line as text streams in.
     var followsEnd: Bool
+    var fontSize: CGFloat
     var onDropTargeted: (Bool) -> Void
     var onDropFiles: ([URL]) -> Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text)
+        Coordinator(text: $text, fontSize: fontSize)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -23,15 +24,18 @@ struct TranscriptTextView: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.textContainerInset = NSSize(width: 18, height: 16)
         textView.drawsBackground = false
         textView.textColor = .textColor
-        textView.font = Self.font
-        textView.defaultParagraphStyle = Self.paragraphStyle
-        textView.typingAttributes = Self.attributes
+        let style = TranscriptStyle(size: fontSize)
+        textView.font = style.font
+        textView.defaultParagraphStyle = TranscriptStyle.paragraphStyle
+        textView.typingAttributes = style.attributes
 
         // Standard recipe for a vertically scrolling, width-tracking text view.
         textView.minSize = .zero
@@ -48,51 +52,61 @@ struct TranscriptTextView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
+        TranscriptFinder.textView = textView
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? MediaDropTextView else { return }
-        context.coordinator.text = $text
+        let coordinator = context.coordinator
+        coordinator.text = $text
         textView.onDropTargeted = onDropTargeted
         textView.onDropFiles = onDropFiles
         textView.isEditable = isEditable
         textView.isSelectable = true
+        guard let storage = textView.textStorage else { return }
 
-        guard let storage = textView.textStorage, textView.string != text else { return }
+        if coordinator.style.size != fontSize {
+            coordinator.style = TranscriptStyle(size: fontSize)
+            textView.font = coordinator.style.font
+            textView.typingAttributes = coordinator.style.attributes
+            // One batch, so a long transcript is laid out once, not per line.
+            storage.beginEditing()
+            TimestampStyler.style(storage, in: NSRange(location: 0, length: storage.length), with: coordinator.style)
+            storage.endEditing()
+        }
+
+        guard textView.string != text else { return }
         let current = textView.string
+        let attributes = coordinator.style.attributes
         // Streaming only ever appends, so add just the new lines instead of
         // re-laying out (and restyling) an hours-long transcript each time.
         if !current.isEmpty, text.hasPrefix(current) {
             let suffix = String(text[current.endIndex...])
-            storage.append(NSAttributedString(string: suffix, attributes: Self.attributes))
+            storage.append(NSAttributedString(string: suffix, attributes: attributes))
         } else {
-            storage.setAttributedString(NSAttributedString(string: text, attributes: Self.attributes))
+            storage.setAttributedString(NSAttributedString(string: text, attributes: attributes))
+            // Undo steps recorded against the old text point at ranges that
+            // no longer exist; replaying them would corrupt the new text.
+            textView.undoManager?.removeAllActions()
+            // So would the find bar's matches, and its highlight would stay
+            // floating over the new text.
+            if scrollView.isFindBarVisible {
+                TranscriptFinder.perform(.hideFindInterface, in: textView)
+            }
         }
         if followsEnd {
             textView.scrollToEndOfDocument(nil)
         }
     }
 
-    static let font = NSFont.systemFont(ofSize: 14)
-    static let timestampFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
-
-    static let paragraphStyle: NSParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
-        style.paragraphSpacing = 5
-        return style
-    }()
-
-    static var attributes: [NSAttributedString.Key: Any] {
-        [.font: font, .paragraphStyle: paragraphStyle, .foregroundColor: NSColor.textColor]
-    }
-
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         var text: Binding<String>
+        var style: TranscriptStyle
 
-        init(text: Binding<String>) {
+        init(text: Binding<String>, fontSize: CGFloat) {
             self.text = text
+            self.style = TranscriptStyle(size: fontSize)
         }
 
         func textDidChange(_ notification: Notification) {
@@ -109,8 +123,32 @@ struct TranscriptTextView: NSViewRepresentable {
             guard editedMask.contains(.editedCharacters) else { return }
             let string = textStorage.string as NSString
             let range = string.paragraphRange(for: editedRange)
-            TimestampStyler.style(textStorage, in: range)
+            TimestampStyler.style(textStorage, in: range, with: style)
         }
+    }
+}
+
+/// Fonts and spacing for one text size (View → Bigger/Smaller Text).
+struct TranscriptStyle {
+    let size: CGFloat
+    let font: NSFont
+    let timestampFont: NSFont
+
+    init(size: CGFloat) {
+        self.size = size
+        font = .systemFont(ofSize: size)
+        timestampFont = .monospacedDigitSystemFont(ofSize: (size * 0.9).rounded(), weight: .medium)
+    }
+
+    static let paragraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3
+        style.paragraphSpacing = 5
+        return style
+    }()
+
+    var attributes: [NSAttributedString.Key: Any] {
+        [.font: font, .paragraphStyle: Self.paragraphStyle, .foregroundColor: NSColor.textColor]
     }
 }
 
@@ -119,24 +157,43 @@ struct TranscriptTextView: NSViewRepresentable {
 enum TimestampStyler {
     private static let pattern = try! NSRegularExpression(pattern: #"^\[(?:\d+:)?\d{2}:\d{2}\] "#)
 
-    static func style(_ storage: NSTextStorage, in range: NSRange) {
+    static func style(_ storage: NSTextStorage, in range: NSRange, with style: TranscriptStyle) {
         let text = storage.string
         let string = text as NSString
-        storage.setAttributes(TranscriptTextView.attributes, range: range)
+        storage.setAttributes(style.attributes, range: range)
         string.enumerateSubstrings(in: range, options: [.byParagraphs, .substringNotRequired]) {
             _, paragraph, _, _ in
             guard let match = pattern.firstMatch(in: text, range: paragraph) else { return }
             let prefix = match.range
             let stampAttributes: [NSAttributedString.Key: Any] = [
-                .font: TranscriptTextView.timestampFont,
+                .font: style.timestampFont,
                 .foregroundColor: NSColor.systemIndigo,
             ]
             storage.addAttributes(stampAttributes, range: prefix)
             let width = (string.substring(with: prefix) as NSString).size(withAttributes: stampAttributes).width
-            let style = TranscriptTextView.paragraphStyle.mutableCopy() as! NSMutableParagraphStyle
-            style.headIndent = ceil(width)
-            storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
+            let paragraphStyle = TranscriptStyle.paragraphStyle.mutableCopy() as! NSMutableParagraphStyle
+            paragraphStyle.headIndent = ceil(width)
+            storage.addAttribute(.paragraphStyle, value: paragraphStyle, range: paragraph)
         }
+    }
+}
+
+/// Sends Edit → Find commands to the transcript wherever keyboard focus is,
+/// so ⌘F works even right after clicking a picker.
+@MainActor
+enum TranscriptFinder {
+    static weak var textView: NSTextView?
+
+    static func perform(_ action: NSTextFinder.Action) {
+        guard let textView else { return }
+        textView.window?.makeFirstResponder(textView)
+        perform(action, in: textView)
+    }
+
+    static func perform(_ action: NSTextFinder.Action, in textView: NSTextView) {
+        let sender = NSMenuItem()
+        sender.tag = action.rawValue
+        textView.performTextFinderAction(sender)
     }
 }
 

@@ -78,12 +78,32 @@ struct AudioDecoderTests {
     }
 
     @Test func reportsProgressAndHonorsCancellation() async throws {
-        let url = try makeTone(seconds: 1, ext: "wav")
+        let url = try makeTone(seconds: 20, ext: "wav")
         defer { try? FileManager.default.removeItem(at: url) }
+
+        let values = Recorder()
+        _ = try await AudioDecoder.decode(url: url, progress: values.append)
+        let reported = values.all
+        #expect(reported.last == 1)
+        #expect(zip(reported, reported.dropFirst()).allSatisfy { $0 < $1 })
+        // Throttled to 0.5 % steps, not one call per decoded chunk.
+        #expect(reported.count <= 201)
 
         await #expect(throws: CancellationError.self) {
             _ = try await AudioDecoder.decode(url: url, isCancelled: { true })
         }
+    }
+
+    @Test func throttlesProgressToHalfPercentSteps() {
+        let values = Recorder()
+        let throttle = ProgressThrottle(values.append)
+        for step in 0...10_000 { throttle(Double(step) / 10_000) }
+        throttle(1)
+        // At most one report per 0.5 % step (floating-point steps can land a
+        // hair short, so a few are merged with the next one).
+        #expect((150...201).contains(values.all.count))
+        #expect(values.all.first == 0)
+        #expect(values.all.last == 1)
     }
 
     @Test func rejectsGarbage() async throws {
@@ -98,5 +118,23 @@ struct AudioDecoderTests {
 
     @Test func extensionListsDoNotOverlap() {
         #expect(Set(AudioDecoder.nativeExtensions).isDisjoint(with: AudioDecoder.ffmpegExtensions))
+    }
+}
+
+/// Collects values passed to a `@Sendable` callback.
+private final class Recorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Double] = []
+
+    @Sendable func append(_ value: Double) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+
+    var all: [Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
     }
 }

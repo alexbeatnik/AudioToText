@@ -2,7 +2,8 @@
 # Builds dist/AudioToText.app — a self-contained, signed macOS app bundle.
 #
 # Works with just the Xcode Command Line Tools. Environment overrides:
-#   VERSION        marketing version (default: latest git tag without "v", else 0.0.0)
+#   VERSION        marketing version (default: the VERSION file, else the latest
+#                  git tag without "v", else 0.0.0)
 #   BUILD_NUMBER   CFBundleVersion (default: git commit count)
 #   ARCHS          architectures to build (default: "arm64 x86_64" → universal)
 #   SIGN_IDENTITY  codesign identity (default: "-" = ad-hoc). A "Developer ID
@@ -18,6 +19,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 
+VERSION=${VERSION:-$(tr -d '[:space:]' <"$ROOT/VERSION" 2>/dev/null || true)}
 VERSION=${VERSION:-$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)}
 VERSION=${VERSION:-0.0.0}
 BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
